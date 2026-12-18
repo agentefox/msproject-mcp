@@ -69,9 +69,11 @@ public static class ImportTools
         "anchor: 'auto' (detecta las líneas de la escala: sirve para PDF de MS Project y para tablas con etiquetas centradas), 'period_center' (etiqueta centrada sobre su semana/mes), 'left' (etiqueta alineada a la izquierda del periodo) o 'tick' (el centro de la etiqueta es la fecha). Revisa escala.error_max_dias y compara un par de barras con el PDF.")]
     public static string PdfReadSchedule(string path, int page = 1, [Description("Año para etiquetas sin año (ej. 05-oct)")] int year = 0,
         string anchor = "auto", [Description("Desplazamiento manual en días si las fechas salen corridas")] double offsetDays = 0,
-        [Description("Devolver también todas las palabras con coordenadas (depuración)")] bool rawWords = false) => Sta.Run(() =>
+        [Description("Devolver también todas las palabras con coordenadas (depuración)")] bool rawWords = false,
+        [Description("Fecha base yyyy-MM-dd para escalas relativas ('mes 1', 'sem 1', 'día 1', 'año 1'): mes 1 = esta fecha. Por defecto, el 1 de enero del año indicado.")] string relativeStart = "") => Sta.Run(() =>
     {
         if (year == 0) year = DateTime.Today.Year;
+        var relBase = relativeStart != "" ? Pj.ParseDate(relativeStart) : new DateTime(year, 1, 1);
         using var doc = PdfDocument.Open(path);
         if (page < 1 || page > doc.NumberOfPages) throw new Exception($"El PDF tiene {doc.NumberOfPages} páginas.");
         var pg = doc.GetPage(page);
@@ -80,12 +82,27 @@ public static class ImportTools
 
         // 1) etiquetas de fecha agrupadas por línea
         var labels = new List<(double x, double l, double r, double y, double top, DateTime d, bool mo, string t)>();
-        foreach (var w in words)
+        bool relative = false;
+        var sorted = words.OrderByDescending(w => Math.Round(w.BoundingBox.Bottom)).ThenBy(w => w.BoundingBox.Left).ToList();
+        for (int i = 0; i < sorted.Count; i++)
         {
+            var w = sorted[i]; var bb = w.BoundingBox;
+            // escala relativa de MS Project: "mes 3", "sem 12", "día 5", "año 2" (dos palabras)
+            string unit = w.Text.ToLowerInvariant().Trim('.');
+            if (unit is "mes" or "sem" or "semana" or "día" or "dia" or "año" or "ano" && i + 1 < sorted.Count)
+            {
+                var n = sorted[i + 1]; var nb = n.BoundingBox;
+                if (Math.Abs(nb.Bottom - bb.Bottom) < 2 && nb.Left - bb.Right < 8 && int.TryParse(n.Text, out int k) && k > 0 && k < 1000)
+                {
+                    var d = unit switch { "mes" => relBase.AddMonths(k - 1), "sem" or "semana" => relBase.AddDays(7 * (k - 1)), "año" or "ano" => relBase.AddYears(k - 1), _ => relBase.AddDays(k - 1) };
+                    labels.Add(((bb.Left + nb.Right) / 2, bb.Left, nb.Right, Math.Round(bb.Bottom), Math.Max(bb.Top, nb.Top), d, unit == "mes", w.Text + " " + n.Text));
+                    relative = true; i++; continue;
+                }
+            }
             var r = ParseLabel(w.Text, year);
-            var bb = w.BoundingBox;
             if (r != null) labels.Add(((bb.Left + bb.Right) / 2, bb.Left, bb.Right, Math.Round(bb.Bottom), bb.Top, r.Value.d, r.Value.monthOnly, w.Text));
         }
+        if (relative) labels = labels.Where(l => l.t.Contains(' ')).ToList(); // con escala relativa, ignorar fechas sueltas de la tabla
         // la línea de la escala con más etiquetas (prefiere el nivel inferior, más fino)
         var header = labels.GroupBy(l => Math.Round(l.y / 3)).OrderByDescending(g => g.Count()).ThenBy(g => g.Key).FirstOrDefault()?.OrderBy(l => l.x).ToList();
         object? mapping = null; Func<double, DateTime>? toDate = null; double gridLeft = pw * 0.35, period = 7;
