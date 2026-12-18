@@ -1,0 +1,8 @@
+bin/
+obj/
+dist/
+*.user
+.vs/
+*.bak.*
+test/*.json
+test/out/
